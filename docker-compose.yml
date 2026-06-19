@@ -13,6 +13,8 @@ services:
     pull_policy: always
 
   open_notebook:
+    # To test local changes (including Vision Parsing), uncomment 'build' and comment 'image':
+    # build: .
     image: lfnovo/open_notebook:v1-latest
     ports:
       - "8502:8502"  # Web UI

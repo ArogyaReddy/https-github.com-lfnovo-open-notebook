@@ -522,7 +522,7 @@ async def discover_with_config(provider: str, config: dict) -> List[dict]:
         if not api_key and provider != "ollama":
             return []
         return [
-            {"name": m, "provider": provider}
+            {"name": m, "provider": provider, "model_type": classify_model_type(m, provider)}
             for m in STATIC_MODELS[provider]
         ]
 
@@ -574,7 +574,7 @@ async def discover_with_config(provider: str, config: dict) -> List[dict]:
                 response.raise_for_status()
                 data = response.json()
                 return [
-                    {"name": m.get("id", ""), "provider": "openai_compatible"}
+                    {"name": m.get("id", ""), "provider": "openai_compatible", "model_type": classify_model_type(m.get("id", ""), "openai_compatible")}
                     for m in data.get("data", [])
                     if m.get("id")
                 ]
@@ -595,7 +595,7 @@ async def discover_with_config(provider: str, config: dict) -> List[dict]:
                 response.raise_for_status()
                 data = response.json()
                 return [
-                    {"name": m.get("id", ""), "provider": "azure"}
+                    {"name": m.get("id", ""), "provider": "azure", "model_type": classify_model_type(m.get("id", ""), "azure")}
                     for m in data.get("data", [])
                     if m.get("id")
                 ]
@@ -613,7 +613,7 @@ async def discover_with_config(provider: str, config: dict) -> List[dict]:
             "gemini-1.5-flash",
             "text-embedding-005",
         ]
-        return [{"name": m, "provider": "vertex"} for m in VERTEX_MODELS]
+        return [{"name": m, "provider": "vertex", "model_type": classify_model_type(m, "vertex")} for m in VERTEX_MODELS]
 
     if provider == "google":
         try:
@@ -630,6 +630,7 @@ async def discover_with_config(provider: str, config: dict) -> List[dict]:
                     {
                         "name": model.get("name", "").replace("models/", ""),
                         "provider": "google",
+                        "model_type": classify_model_type(model.get("name", "").replace("models/", ""), "google"),
                         "description": model.get("displayName"),
                     }
                     for model in data.get("models", [])
@@ -660,6 +661,7 @@ async def discover_with_config(provider: str, config: dict) -> List[dict]:
                 {
                     "name": m.get("id", ""),
                     "provider": provider,
+                    "model_type": classify_model_type(m.get("id", ""), provider),
                     "description": m.get("name"),
                 }
                 for m in data.get("data", [])
@@ -684,23 +686,33 @@ async def register_models(credential_id: str, models_data: list) -> dict:
     cred = await Credential.get(credential_id)
 
     from open_notebook.ai.models import Model
-    from open_notebook.database.repository import repo_query
+    from open_notebook.database.repository import repo_query, repo_update
 
     # Batch fetch existing models for this provider
     existing_models = await repo_query(
-        "SELECT string::lowercase(name) as name, string::lowercase(type) as type FROM model "
+        "SELECT id, string::lowercase(name) as name, string::lowercase(type) as type FROM model "
         "WHERE string::lowercase(provider) = $provider",
         {"provider": cred.provider.lower()},
     )
-    existing_keys = {(m["name"], m["type"]) for m in existing_models}
+    existing_by_name = {m["name"]: m for m in existing_models}
 
     created = 0
     existing = 0
 
     for model_data in models_data:
-        key = (model_data.name.lower(), model_data.model_type.lower())
-        if key in existing_keys:
-            existing += 1
+        m_name = model_data.name.lower()
+        m_type = model_data.model_type.lower()
+        
+        if m_name in existing_by_name:
+            if existing_by_name[m_name]["type"] != m_type:
+                await repo_update(
+                    "model",
+                    existing_by_name[m_name]["id"], 
+                    {"type": model_data.model_type}
+                )
+                created += 1 # Count as newly discovered/updated for UI feedback
+            else:
+                existing += 1
             continue
 
         new_model = Model(
